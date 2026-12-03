@@ -66,7 +66,6 @@ function ensureTables(sqlite: Database): void {
 			"user_id" text NOT NULL,
 			"account_id" text NOT NULL,
 			"provider_id" text NOT NULL,
-			"issuer" text NOT NULL,
 			"access_token" text,
 			"refresh_token" text,
 			"id_token" text,
@@ -85,7 +84,8 @@ function ensureTables(sqlite: Database): void {
 			"identifier" text NOT NULL,
 			"value" text NOT NULL,
 			"expires_at" integer NOT NULL,
-			"created_at" integer DEFAULT CURRENT_TIMESTAMP NOT NULL
+			"created_at" integer DEFAULT CURRENT_TIMESTAMP NOT NULL,
+			"updated_at" integer DEFAULT CURRENT_TIMESTAMP NOT NULL
 		);
 
 		CREATE TABLE IF NOT EXISTS "shops" (
@@ -225,28 +225,45 @@ function ensureLegacyColumns(sqlite: Database): void {
 	addColumn(sqlite, 'accounts', 'refresh_token_expires_at', 'integer');
 	addColumn(sqlite, 'accounts', 'scope', 'text');
 	addColumn(sqlite, 'repairs', 'appointment_at', 'integer');
-	// better-auth 1.7 scopes account ids by issuer. Databases created before
-	// that get the column added (nullable at the SQL level) and backfilled the
-	// way better-auth's own migration does.
-	addColumn(sqlite, 'accounts', 'issuer', 'text');
-	sqlite.exec(`
-		UPDATE "accounts" SET "issuer" = CASE "provider_id"
-			WHEN 'credential' THEN 'local:credential'
-			WHEN 'google' THEN 'https://accounts.google.com'
-			ELSE 'local:' || "provider_id"
-		END WHERE "issuer" IS NULL;
-	`);
 }
 
-function ensureIndexes(sqlite: Database): void {
-	sqlite.exec(`
-		CREATE UNIQUE INDEX IF NOT EXISTS "accounts_issuer_account_id_unique"
-			ON "accounts" ("issuer", "account_id");
-	`);
+/**
+ * Better Auth 1.7.0-1.7.2 required `accounts.issuer`; 1.7.3 dropped it and
+ * requires `verifications.updated_at`. Mirrors cf/migrations/0002.
+ */
+function ensureBetterAuth173Schema(sqlite: Database): void {
+	if (hasColumn(sqlite, 'accounts', 'issuer')) {
+		sqlite.exec(`
+			DROP INDEX IF EXISTS "accounts_issuer_account_id_unique";
+			ALTER TABLE "accounts" DROP COLUMN "issuer";
+		`);
+	}
+
+	if (!hasColumn(sqlite, 'verifications', 'updated_at')) {
+		// SQLite cannot ADD COLUMN with a non-constant default, so rebuild the table.
+		sqlite.transaction(() => {
+			sqlite.exec(`
+				CREATE TABLE "__new_verifications" (
+					"id" text PRIMARY KEY NOT NULL,
+					"identifier" text NOT NULL,
+					"value" text NOT NULL,
+					"expires_at" integer NOT NULL,
+					"created_at" integer DEFAULT CURRENT_TIMESTAMP NOT NULL,
+					"updated_at" integer DEFAULT CURRENT_TIMESTAMP NOT NULL
+				);
+				INSERT INTO "__new_verifications"
+					("id", "identifier", "value", "expires_at", "created_at", "updated_at")
+					SELECT "id", "identifier", "value", "expires_at", "created_at", "created_at"
+					FROM "verifications";
+				DROP TABLE "verifications";
+				ALTER TABLE "__new_verifications" RENAME TO "verifications";
+			`);
+		})();
+	}
 }
 
 export function bootstrapDatabase(sqlite: Database): void {
 	ensureTables(sqlite);
 	ensureLegacyColumns(sqlite);
-	ensureIndexes(sqlite);
+	ensureBetterAuth173Schema(sqlite);
 }
