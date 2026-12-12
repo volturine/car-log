@@ -13,7 +13,7 @@ COPY . .
 RUN npm run build \
 	&& npm prune --omit=dev
 
-FROM alpine:3.24 AS runtime
+FROM alpine:3.25 AS runtime
 
 COPY --from=build /usr/local/bin/node /usr/local/bin/node
 
